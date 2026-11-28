@@ -7,6 +7,7 @@
  * 這些全部是畫面用的狀態，和勝負無關。
  */
 import type { Painter } from '../render/renderer';
+import type { Body } from './fx';
 import { hexToAbgr, type StackModel } from '../render/stack';
 import type { Match } from '../sim/match';
 import type { Robot } from '../sim/types';
@@ -2464,6 +2465,17 @@ export function drawScene(r: Painter, match: Match, models: SceneModels, fx: Fx,
   r.tag = 0;
   // 機器人和裁判描一圈深色邊，在亂糟糟的擂台上也一眼看得出輪廓
   r.outline(OUTLINE);
+  // 碎片會撞到的身體：站著是一根直的圓柱，倒地是貼地、比較粗的一塊
+  const bodies: Body[] = views.map((s) => {
+    const pu = puppets.get(match.robots[s.id]);
+    const fall = pu?.fall;
+    if (!fall) return { x: s.x + (pu?.ox ?? 0), y: s.y + (pu?.oy ?? 0), r: 7, h: 40 };
+    const reach = Math.sin(fall.th) * 8;
+    return { x: s.x + Math.cos(fall.yaw) * reach, y: s.y + Math.sin(fall.yaw) * reach, r: 6 + Math.abs(Math.sin(fall.th)) * 6, h: 30 - Math.abs(Math.sin(fall.th)) * 20 };
+  });
+  const rf = referees.get(match);
+  if (rf) bodies.push({ x: rf.x, y: rf.y, r: 6, h: 38 });
+  fx.setBodies(bodies, dt);
   fx.draw(r);
   fx.post(r);
 }

@@ -4,7 +4,16 @@
  */
 import type { Painter } from '../render/renderer';
 import { hexToAbgr } from '../render/stack';
-import { FLOOR_Z } from '../models/arena';
+import { FENCE_HEIGHT, FLOOR_Z } from '../models/arena';
+import { ARENA_RADIUS } from '../sim/arena';
+
+/** 畫面上會擋碎片的身體（機器人、裁判）：直立的圓柱。只給碎片撞，不影響戰鬥。 */
+export interface Body {
+  x: number;
+  y: number;
+  r: number;
+  h: number;
+}
 
 interface Particle {
   x: number;
@@ -21,6 +30,12 @@ interface Particle {
   /** 每秒速度衰減 */
   drag: number;
   bounce: boolean;
+  /** 碎片才有：翻滾的角度、角速度、形狀（長寬高的比例） */
+  rot?: [number, number, number];
+  spin?: [number, number, number];
+  shape?: [number, number, number];
+  /** 已經躺平在地上 */
+  rest?: boolean;
 }
 
 const GRAVITY = 170;
@@ -36,6 +51,7 @@ function pick(colors: readonly number[]): number {
 
 export class Fx {
   private particles: Particle[] = [];
+  private bodies: (Body & { vx: number; vy: number })[] = [];
   private shakeAmp = 0;
   private flashAmt = 0;
   shakeX = 0;
@@ -108,10 +124,14 @@ export class Fx {
         vz: 30 + Math.random() * 90 * power,
         color: pick(colors),
         size: Math.random() < 0.3 ? 2 : 1,
-        life: 0.8 + Math.random() * 1.2,
+        // 會留在地上一陣子（可以被踢走），所以活久一點
+        life: 2.2 + Math.random() * 2.2,
         gravity: 1,
         drag: 0,
         bounce: true,
+        rot: [Math.random() * 6, Math.random() * 6, Math.random() * 6],
+        spin: [(Math.random() - 0.5) * 30, (Math.random() - 0.5) * 30, (Math.random() - 0.5) * 30],
+        shape: Math.random() < 0.5 ? [1.6, 1, 0.5] : [1.2, 0.8, 0.8],
       });
     }
   }
@@ -241,6 +261,92 @@ export class Fx {
     }
   }
 
+  /** 這一幀身體在哪（scene.ts 每幀給）：順便算出移動速度，碎片被撞到時才會被帶走 */
+  setBodies(list: Body[], dt: number): void {
+    this.bodies = list.map((b, i) => {
+      const last = this.bodies[i];
+      const ok = last && dt > 0 && Math.hypot(b.x - last.x, b.y - last.y) < 20;
+      return { ...b, vx: ok ? (b.x - last.x) / dt : 0, vy: ok ? (b.y - last.y) / dt : 0 };
+    });
+  }
+
+  /**
+   * 碎片的物理（純畫面）：翻滾、撞地彈跳後躺平、撞圍網彈回來、被機器人和裁判的身體推開或踢走。
+   */
+  private collide(p: Particle, dt: number): void {
+    const half = (p.size * (p.shape?.[2] ?? 1)) / 2;
+    // 圍網：圓柱內壁
+    const d = Math.hypot(p.x, p.y);
+    const wall = ARENA_RADIUS - 0.8;
+    if (d > wall && p.z < FLOOR_Z + FENCE_HEIGHT) {
+      const nx = p.x / d;
+      const ny = p.y / d;
+      p.x = nx * wall;
+      p.y = ny * wall;
+      const vn = p.vx * nx + p.vy * ny;
+      if (vn > 0) {
+        p.vx -= nx * vn * 1.35;
+        p.vy -= ny * vn * 1.35;
+        p.vx *= 0.7;
+        p.vy *= 0.7;
+        p.rest = false;
+      }
+    }
+    // 身體：推出去，碰撞那一刻的相對速度反彈，再加上身體自己的速度（被腳踢到會飛走）
+    for (const b of this.bodies) {
+      if (p.z > FLOOR_Z + b.h) continue;
+      const dx = p.x - b.x;
+      const dy = p.y - b.y;
+      const dist = Math.hypot(dx, dy);
+      const min = b.r + p.size / 2;
+      if (dist >= min || dist < 1e-4) continue;
+      const nx = dx / dist;
+      const ny = dy / dist;
+      p.x = b.x + nx * min;
+      p.y = b.y + ny * min;
+      const rvx = p.vx - b.vx;
+      const rvy = p.vy - b.vy;
+      const vn = rvx * nx + rvy * ny;
+      if (vn < 0) {
+        p.vx -= nx * vn * 1.4;
+        p.vy -= ny * vn * 1.4;
+      }
+      const push = Math.max(0, b.vx * nx + b.vy * ny);
+      if (push > 5 && p.spin) {
+        p.vz = Math.max(p.vz, push * 0.5);
+        p.spin[0] += (Math.random() - 0.5) * push;
+        p.spin[1] += (Math.random() - 0.5) * push;
+        p.rest = false;
+      }
+    }
+    // 地板：用力撞就彈起來、轉得更亂；慢下來就躺平、慢慢停住
+    if (p.z - half < FLOOR_Z) {
+      p.z = FLOOR_Z + half;
+      if (p.vz < -25) {
+        p.vz = -p.vz * 0.42;
+        p.vx *= 0.7;
+        p.vy *= 0.7;
+        if (p.spin) for (let k = 0; k < 3; k++) p.spin[k] = p.spin[k] * 0.6 + (Math.random() - 0.5) * 12;
+      } else {
+        p.vz = 0;
+        p.rest = true;
+      }
+    }
+    if (p.rest) {
+      const f = Math.exp(-dt * 7);
+      p.vx *= f;
+      p.vy *= f;
+      if (p.spin && p.rot) {
+        for (let k = 0; k < 3; k++) p.spin[k] *= Math.exp(-dt * 12);
+        // 躺平：x、y 軸的角度收到最近的 90 度
+        for (let k = 0; k < 2; k++) {
+          const flat = Math.round(p.rot[k] / (Math.PI / 2)) * (Math.PI / 2);
+          p.rot[k] += (flat - p.rot[k]) * (1 - Math.exp(-dt * 10));
+        }
+      }
+    }
+  }
+
   update(dt: number): void {
     this.shakeAmp *= Math.exp(-dt * 9);
     if (this.shakeAmp < 0.3) this.shakeAmp = 0;
@@ -266,12 +372,8 @@ export class Fx {
         p.vx *= k;
         p.vy *= k;
       }
-      if (p.bounce && p.z < FLOOR_Z) {
-        p.z = FLOOR_Z;
-        p.vz = -p.vz * 0.45;
-        p.vx *= 0.6;
-        p.vy *= 0.6;
-      }
+      if (p.rot && p.spin) for (let k = 0; k < 3; k++) p.rot[k] += p.spin[k] * dt;
+      if (p.bounce) this.collide(p, dt);
     }
     this.particles = this.particles.filter((p) => p.life > 0);
   }
@@ -280,7 +382,9 @@ export class Fx {
     for (const p of this.particles) {
       // 碎片快消失時閃爍
       if (p.bounce && p.life < 0.35 && ((p.life * 30) | 0) & 1) continue;
-      r.drawPoint(p.x, p.y, p.z + p.size / 2, p.color, p.size);
+      if (p.rot && p.shape && r.drawPiece)
+        r.drawPiece(p.x, p.y, p.z, p.color, p.size * p.shape[0], p.size * p.shape[1], p.size * p.shape[2], p.rot[0], p.rot[1], p.rot[2]);
+      else r.drawPoint(p.x, p.y, p.z + p.size / 2, p.color, p.size);
     }
   }
 

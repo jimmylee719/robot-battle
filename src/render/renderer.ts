@@ -43,6 +43,8 @@ export interface Painter {
   viewY(x: number, y: number): number;
   drawStack(m: StackModel, x: number, y: number, z: number, angle: number, shx?: number, shy?: number): void;
   drawPoint(x: number, y: number, z: number, col: number, size: number): void;
+  /** 會翻滾的小零件（碎片）：中心、顏色、長寬高、三個軸的角度。軟體渲染器沒有，就退回 drawPoint */
+  drawPiece?(x: number, y: number, z: number, col: number, sx: number, sy: number, sz: number, rx: number, ry: number, rz: number): void;
   shadow(x: number, y: number, z: number, radius: number): void;
   outline(col: number): void;
   flash(amount: number): void;

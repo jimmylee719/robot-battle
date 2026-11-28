@@ -61,9 +61,12 @@ export class GLPainter implements Painter {
   drawPoint(x: number, y: number, z: number, col: number, size: number): void {
     this.impl?.drawPoint(x, y, z, col, size);
   }
+  drawPiece(x: number, y: number, z: number, col: number, sx: number, sy: number, sz: number, rx: number, ry: number, rz: number): void {
+    this.impl?.drawPiece(x, y, z, col, sx, sy, sz, rx, ry, rz);
+  }
   /** 3D 有真的影子，不用畫假的 */
   shadow(): void {}
-  /** 描邊之後再做（反向外殼），原型先不畫 */
+  /** 描邊在 gl3.ts 畫（畫的時候 tag 不是 0 的模型都有反向外殼），這裡不用做事 */
   outline(): void {}
   flash(amount: number): void {
     this.impl?.flash(amount);

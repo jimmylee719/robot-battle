@@ -10,7 +10,11 @@
  * 鏡頭照 Camera 的 angle、pitch、zoom 換算成透視鏡頭：在看的那一點上，一個體素在畫面上的大小和原本一樣。
  */
 import {
+  BackSide,
   BoxGeometry,
+  Euler,
+  Quaternion,
+  Vector2,
   BufferAttribute,
   BufferGeometry,
   Color,
@@ -33,6 +37,10 @@ import {
   WebGLRenderer,
   type Material,
 } from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import type { Painter } from './renderer';
 import type { StackModel } from './stack';
 import { meshModel } from './mesh';
@@ -44,12 +52,45 @@ interface Entry {
   n: number;
   /** 連續幾幀沒用到（太久就丟掉，換外觀時舊模型才不會一直佔記憶體） */
   idle: number;
+  /** 描邊（機器人、裁判才有）：放大一點的同一個網格，只畫背面，塗深色；和本體共用實例矩陣 */
+  outline?: InstancedMesh;
+  outlineGeo?: BufferGeometry;
+}
+
+/**
+ * 畫質等級：0 最好。開打後量實際的幀時間，平均慢於約 47fps 就自動降一級（只降不升）。
+ * 網址 ?q=0～3 可以固定某一級（不自動調）。
+ */
+const TIERS = [
+  { bloom: true, px: 1_050_000, shadow: 2048 },
+  { bloom: false, px: 1_050_000, shadow: 2048 },
+  { bloom: false, px: 650_000, shadow: 1024 },
+  { bloom: false, px: 400_000, shadow: 1024 },
+];
+/** 描邊多粗（體素） */
+const OUTLINE_T = 0.45;
+
+/** 描邊用的網格：每個軸往外撐固定的厚度（方塊零件的邊就一樣粗） */
+function outlineGeometry(geo: BufferGeometry): BufferGeometry {
+  geo.computeBoundingBox();
+  const box = geo.boundingBox!;
+  const c = [(box.min.x + box.max.x) / 2, (box.min.y + box.max.y) / 2, (box.min.z + box.max.z) / 2];
+  const half = [(box.max.x - box.min.x) / 2, (box.max.y - box.min.y) / 2, (box.max.z - box.min.z) / 2];
+  const src = geo.getAttribute('position').array as Float32Array;
+  const pos = new Float32Array(src.length);
+  for (let i = 0; i < src.length; i++) {
+    const k = i % 3;
+    pos[i] = c[k] + (src[i] - c[k]) * ((half[k] + OUTLINE_T) / Math.max(0.5, half[k]));
+  }
+  const out = new BufferGeometry();
+  out.setAttribute('position', new BufferAttribute(pos, 3));
+  out.setIndex(geo.getIndex());
+  return out;
 }
 
 const FOV = 30;
 const BG = '#0a0c14';
 /** 畫面像素上限（約 1280×800）：高解析度手機也不會畫太多像素 */
-const MAX_PIXELS = 1_050_000;
 
 export class GL3 {
   private gl: WebGLRenderer;
@@ -70,13 +111,34 @@ export class GL3 {
   private m4 = new Matrix4();
   private v3 = new Vector3();
   private col = new Color();
-  private stats = { draws: 0, instances: 0, tris: 0 };
+  private stats = { draws: 0, instances: 0, tris: 0, pieces: 0, points: 0 };
+  private outlineMat = new MeshBasicMaterial({ color: '#07080d', side: BackSide });
+  private pieces: InstancedMesh;
+  private pieceN = 0;
+  private quat = new Quaternion();
+  private euler = new Euler();
+  private scl = new Vector3();
+  private key!: DirectionalLight;
+  private tier: number;
+  private fixedTier: boolean;
+  private composer: EffectComposer | null = null;
+  private bloom: UnrealBloomPass | null = null;
+  /** 自動畫質：量幀時間 */
+  private lastEnd = 0;
+  private sampleSum = 0;
+  private sampleN = 0;
+  private warmup = 120;
+  /** 連續幾段都太慢（要連續兩段才降級，偶爾卡一下不算） */
+  private slowRuns = 0;
 
   constructor(
     private canvas: HTMLCanvasElement,
     private p: Painter,
   ) {
     const mobile = matchMedia('(pointer: coarse)').matches;
+    const q = new URLSearchParams(location.search).get('q');
+    this.fixedTier = q !== null && /^[0-3]$/.test(q);
+    this.tier = this.fixedTier ? Number(q) : mobile ? 2 : 0;
     this.gl = new WebGLRenderer({ canvas, antialias: !mobile, powerPreference: 'high-performance' });
     this.gl.setPixelRatio(1);
     this.gl.outputColorSpace = SRGBColorSpace;
@@ -96,7 +158,7 @@ export class GL3 {
     key.position.set(-40, 60, 160);
     key.target.position.set(0, 0, 0);
     key.castShadow = true;
-    key.shadow.mapSize.set(mobile ? 1024 : 2048, mobile ? 1024 : 2048);
+    key.shadow.mapSize.setScalar(TIERS[this.tier].shadow);
     const sc = key.shadow.camera;
     sc.left = -95;
     sc.right = 95;
@@ -106,6 +168,7 @@ export class GL3 {
     sc.far = 400;
     key.shadow.bias = -0.0006;
     key.shadow.normalBias = 0.6;
+    this.key = key;
     this.root.add(key, key.target);
     const rim = new DirectionalLight('#5ee8ff', 0.9);
     rim.position.set(60, -120, 50);
@@ -116,12 +179,73 @@ export class GL3 {
     this.points.frustumCulled = false;
     this.points.count = 0;
     this.root.add(this.points);
+    // 碎片：受光、會投影子
+    this.pieces = new InstancedMesh(box, new MeshLambertMaterial(), 512);
+    this.pieces.frustumCulled = false;
+    this.pieces.castShadow = true;
+    this.pieces.count = 0;
+    this.root.add(this.pieces);
+    this.applyTier();
 
     this.overlay.add(new Mesh(new PlaneGeometry(2, 2), this.overlayMat));
   }
 
   info(): Record<string, number> {
-    return { models: this.entries.size, ...this.stats, w: this.canvas.width, h: this.canvas.height };
+    return { models: this.entries.size, ...this.stats, w: this.canvas.width, h: this.canvas.height, tier: this.tier };
+  }
+
+  /** 換畫質等級：發光後製開關、影子解析度（像素上限在 fitCanvas 看） */
+  private applyTier(): void {
+    const t = TIERS[this.tier];
+    // 開發光時自發光的顏色調得比 1 亮，後製只把這些亮的地方暈開
+    this.glow.color.setScalar(t.bloom ? 2.4 : 1);
+    if (this.key.shadow.mapSize.x !== t.shadow) {
+      this.key.shadow.mapSize.setScalar(t.shadow);
+      this.key.shadow.map?.dispose();
+      this.key.shadow.map = null;
+    }
+    if (!t.bloom) {
+      this.composer?.dispose();
+      this.composer = null;
+      this.bloom = null;
+    }
+  }
+
+  private makeComposer(pw: number, ph: number): void {
+    const composer = new EffectComposer(this.gl);
+    composer.addPass(new RenderPass(this.scene, this.camera));
+    this.bloom = new UnrealBloomPass(new Vector2(pw / 2, ph / 2), 0.85, 0.35, 0.95);
+    composer.addPass(this.bloom);
+    composer.addPass(new OutputPass());
+    composer.setPixelRatio(1);
+    composer.setSize(pw, ph);
+    this.composer = composer;
+  }
+
+  /** 開打後的幀時間太長就降一級 */
+  private adapt(): void {
+    const now = performance.now();
+    const dt = now - this.lastEnd;
+    this.lastEnd = now;
+    if (this.fixedTier || this.tier >= TIERS.length - 1) return;
+    // 背景分頁、切換畫面這種一兩百毫秒的空檔不算
+    if (dt <= 0 || dt > 100 || document.hidden) return;
+    if (this.warmup > 0) {
+      this.warmup--;
+      return;
+    }
+    this.sampleSum += dt;
+    if (++this.sampleN < 90) return;
+    const avg = this.sampleSum / this.sampleN;
+    this.sampleSum = 0;
+    this.sampleN = 0;
+    this.slowRuns = avg > 21.5 ? this.slowRuns + 1 : 0;
+    if (this.slowRuns >= 2) {
+      this.slowRuns = 0;
+      this.tier++;
+      this.applyTier();
+      this.warmup = 60;
+    }
   }
 
   private entry(m: StackModel): Entry {
@@ -179,15 +303,21 @@ export class GL3 {
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     let pw = Math.max(1, Math.round(rect.width * dpr));
     let ph = Math.max(1, Math.round(rect.height * dpr));
-    const k = Math.min(1, Math.sqrt(MAX_PIXELS / (pw * ph)));
+    const k = Math.min(1, Math.sqrt(TIERS[this.tier].px / (pw * ph)));
     pw = Math.round(pw * k);
     ph = Math.round(ph * k);
-    if (this.canvas.width !== pw || this.canvas.height !== ph) this.gl.setSize(pw, ph, false);
+    if (this.canvas.width !== pw || this.canvas.height !== ph) {
+      this.gl.setSize(pw, ph, false);
+      this.composer?.setSize(pw, ph);
+      this.bloom?.resolution.set(pw / 2, ph / 2);
+    }
+    if (TIERS[this.tier].bloom && !this.composer) this.makeComposer(pw, ph);
   }
 
   begin(): void {
     for (const e of this.entries.values()) e.n = 0;
     this.pointN = 0;
+    this.pieceN = 0;
     this.flashAmt = 0;
     this.updateCamera();
   }
@@ -208,6 +338,20 @@ export class GL3 {
       e.mesh.dispose();
       e.mesh = mesh;
       e.cap = cap;
+      if (e.outline) {
+        this.root.remove(e.outline);
+        e.outline.dispose();
+        e.outline = undefined;
+      }
+    }
+    if (this.p.tag > 0 && !e.outline) {
+      e.outlineGeo ??= outlineGeometry(e.geo);
+      const o = new InstancedMesh(e.outlineGeo, this.outlineMat, e.cap);
+      o.instanceMatrix = e.mesh.instanceMatrix;
+      o.frustumCulled = false;
+      o.count = 0;
+      this.root.add(o);
+      e.outline = o;
     }
     const c = Math.cos(angle);
     const s = Math.sin(angle);
@@ -225,11 +369,22 @@ export class GL3 {
     this.pointN++;
   }
 
+  drawPiece(x: number, y: number, z: number, col: number, sx: number, sy: number, sz: number, rx: number, ry: number, rz: number): void {
+    if (this.pieceN >= this.pieces.instanceMatrix.count) return;
+    this.quat.setFromEuler(this.euler.set(rx, ry, rz));
+    this.m4.compose(this.v3.set(x, y, z), this.quat, this.scl.set(sx, sy, sz));
+    this.pieces.setMatrixAt(this.pieceN, this.m4);
+    this.col.setRGB((col & 255) / 255, ((col >>> 8) & 255) / 255, ((col >>> 16) & 255) / 255, SRGBColorSpace);
+    this.pieces.setColorAt(this.pieceN, this.col);
+    this.pieceN++;
+  }
+
   flash(amount: number): void {
     this.flashAmt = Math.max(this.flashAmt, amount);
   }
 
   end(): void {
+    this.adapt();
     this.fitCanvas();
     let draws = 0;
     let instances = 0;
@@ -237,6 +392,10 @@ export class GL3 {
     for (const [m, e] of this.entries) {
       e.mesh.count = e.n;
       e.mesh.visible = e.n > 0;
+      if (e.outline) {
+        e.outline.count = e.n;
+        e.outline.visible = e.n > 0;
+      }
       if (e.n > 0) {
         e.idle = 0;
         e.mesh.instanceMatrix.needsUpdate = true;
@@ -247,16 +406,25 @@ export class GL3 {
         this.root.remove(e.mesh);
         e.mesh.dispose();
         e.geo.dispose();
+        if (e.outline) {
+          this.root.remove(e.outline);
+          e.outline.dispose();
+        }
+        e.outlineGeo?.dispose();
         this.entries.delete(m);
       }
     }
     this.points.count = this.pointN;
     this.points.instanceMatrix.needsUpdate = true;
     if (this.points.instanceColor) this.points.instanceColor.needsUpdate = true;
-    this.stats = { draws, instances, tris };
+    this.pieces.count = this.pieceN;
+    this.pieces.instanceMatrix.needsUpdate = true;
+    if (this.pieces.instanceColor) this.pieces.instanceColor.needsUpdate = true;
+    this.stats = { draws, instances, tris, pieces: this.pieceN, points: this.pointN };
 
     this.gl.autoClear = true;
-    this.gl.render(this.scene, this.camera);
+    if (this.composer) this.composer.render();
+    else this.gl.render(this.scene, this.camera);
     if (this.flashAmt > 0.01) {
       this.overlayMat.opacity = Math.min(1, this.flashAmt);
       this.gl.autoClear = false;
