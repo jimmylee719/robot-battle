@@ -2,7 +2,7 @@
  * 純畫面特效：粒子、震動、閃白、頓幀、鏡頭推近。
  * 不影響戰鬥結果，所以可以用 Math.random。由 view/director.ts 依戰鬥事件觸發。
  */
-import type { Renderer } from '../render/renderer';
+import type { Painter } from '../render/renderer';
 import { hexToAbgr } from '../render/stack';
 import { FLOOR_Z } from '../models/arena';
 
@@ -276,7 +276,7 @@ export class Fx {
     this.particles = this.particles.filter((p) => p.life > 0);
   }
 
-  draw(r: Renderer): void {
+  draw(r: Painter): void {
     for (const p of this.particles) {
       // 碎片快消失時閃爍
       if (p.bounce && p.life < 0.35 && ((p.life * 30) | 0) & 1) continue;
@@ -285,7 +285,7 @@ export class Fx {
   }
 
   /** 最後一步：全畫面閃白 */
-  post(r: Renderer): void {
+  post(r: Painter): void {
     r.flash(this.flashAmt);
   }
 }

@@ -6,7 +6,7 @@
  * 腳是踩在地上的：身體移動超過一小段，腳才抬起來跨一步。手腳用兩節骨頭的 IK 接到肩和髖。
  * 這些全部是畫面用的狀態，和勝負無關。
  */
-import type { Renderer } from '../render/renderer';
+import type { Painter } from '../render/renderer';
 import { hexToAbgr, type StackModel } from '../render/stack';
 import type { Match } from '../sim/match';
 import type { Robot } from '../sim/types';
@@ -1162,7 +1162,7 @@ function updateFeet(pu: Puppet, s: Place, stance: number, pivot: number, dt: num
 
 /** 沿著一段骨頭排幾節，畫成一條肢體 */
 function limb(
-  r: Renderer,
+  r: Painter,
   model: StackModel,
   ax: number,
   ay: number,
@@ -1303,7 +1303,7 @@ function kickJig(j: Float64Array, f: number, s: number, power: number, mass: num
 }
 
 /** 照骨架現在的姿勢把整個身體畫出來 */
-function drawBody(r: Renderer, parts: RobotParts, shoulderSide: number, pu: Puppet, s: Place, armsOnly = false): void {
+function drawBody(r: Painter, parts: RobotParts, shoulderSide: number, pu: Puppet, s: Place, armsOnly = false): void {
   const pose = pu.view;
   const air = pu.air;
   const ch = Math.cos(s.heading);
@@ -1409,7 +1409,7 @@ function massOf(s: Robot): number {
  * s 是戰鬥邏輯裡的那台，v 是「畫在哪裡」的那台（位置加上了步法的距離，見 spacing）。
  * 狀態一律讀 s，位置一律用 v。
  */
-function drawRobot(r: Renderer, s: Robot, v: Robot, m: RobotModels, match: Match, time: number, dt: number, fx: Fx): void {
+function drawRobot(r: Painter, s: Robot, v: Robot, m: RobotModels, match: Match, time: number, dt: number, fx: Fx): void {
   let pu = puppets.get(s);
   if (!pu) {
     pu = newPuppet(v);
@@ -1934,12 +1934,12 @@ function stepFall(fall: Fall, s: Robot, m: RobotModels, dt: number, fx: Fx): voi
   if (fall.fence && fall.t > 1.6) fall.fence = false;
 }
 
-function drawPitched(r: Renderer, part: PitchedPart, x: number, y: number, z: number, yaw: number): void {
+function drawPitched(r: Painter, part: PitchedPart, x: number, y: number, z: number, yaw: number): void {
   r.drawStack(part.model, x, y, z - part.below, yaw);
 }
 
 /** 畫倒在地上（或正在倒下）的機器人：每個關節的位置照倒地的物理算出來 */
-function drawFallen(r: Renderer, m: RobotModels, fall: Fall, s: Robot): void {
+function drawFallen(r: Painter, m: RobotModels, fall: Fall, s: Robot): void {
   const parts = m.normal;
   const fxw = Math.cos(fall.yaw);
   const fyw = Math.sin(fall.yaw);
@@ -2083,7 +2083,7 @@ function drawFallen(r: Renderer, m: RobotModels, fall: Fall, s: Robot): void {
 const SHOW: Place = { x: 0, y: 0, heading: 0 };
 let showPuppet: Puppet | null = null;
 
-export function drawShowcase(r: Renderer, m: RobotModels, stand: StackModel, time: number, dt: number): void {
+export function drawShowcase(r: Painter, m: RobotModels, stand: StackModel, time: number, dt: number): void {
   r.begin();
   showPuppet ??= newPuppet(SHOW);
   const pose = stancePose();
@@ -2228,7 +2228,7 @@ function refereePose(mode: RefMode, time: number, moving: boolean, wow = 0): Pos
   return p;
 }
 
-function drawReferee(r: Renderer, match: Match, views: [Robot, Robot], m: RobotModels, time: number, dt: number): void {
+function drawReferee(r: Painter, match: Match, views: [Robot, Robot], m: RobotModels, time: number, dt: number): void {
   const [a, b] = views;
   let ref = referees.get(match);
   if (!ref) {
@@ -2389,7 +2389,7 @@ function drawReferee(r: Renderer, match: Match, views: [Robot, Robot], m: RobotM
 const FLASH = 0xffffffff;
 const OUTLINE = hexToAbgr('#07080d');
 
-export function drawScene(r: Renderer, match: Match, models: SceneModels, fx: Fx, crowd: Crowd, time: number, dt: number): void {
+export function drawScene(r: Painter, match: Match, models: SceneModels, fx: Fx, crowd: Crowd, time: number, dt: number): void {
   r.begin();
   const A = models.arena;
 

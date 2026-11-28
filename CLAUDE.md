@@ -6,7 +6,8 @@
 
 ## 技術規格
 
-- Vite + TypeScript（strict）+ 原生 Canvas 2D。不用遊戲引擎或渲染函式庫（Three.js、Phaser、Pixi 都不用）。
+- Vite + TypeScript（strict）+ 原生 Canvas 2D。不用遊戲引擎（Phaser、Pixi 都不用）；唯一的例外是 3D 畫面用的 Three.js（P23，鎖定版本 0.170.0，只在 `render/gl3.ts` import，開 3D 時才非同步載入，gzip 約 120 KB）。
+- 3D 畫面（P23 原型，網址 `?gl=1` 打開、會記住，`?gl=0` 關掉；不支援 WebGL2 自動退回軟體渲染）：`render/gl.ts` 和軟體渲染器 `Renderer` 實作同一個 `Painter` 介面（`render/renderer.ts`），`scene.ts`／`fx.ts`／`director.ts`／`misfire.ts` 只認 `Painter`，所以骨架、招式、倒地、裁判、觀眾兩邊共用。每個 `StackModel` 第一次畫時用 `render/mesh.ts` 的 greedy meshing 轉成網格（`bake` 會把原始體素和調色盤留在 `grid`／`palette`），之後每次 `drawStack` 只是一個 InstancedMesh 實例（一種模型一次 draw call，一場約 36 次、8.5 萬個三角形）。模擬座標是鏡像的，所以場景放在 y 翻轉的 root 底下；透視鏡頭照 `Camera` 換算，在看的那一點上大小和原本一樣。燈光：天光 + 一盞打影子的主燈 + 青色輪廓光；畫面像素上限約 105 萬（`MAX_PIXELS`）。還沒做：描邊、發光後製、真的物理碰撞（之後只放畫面，戰鬥邏輯的碰撞維持自己算才能重播）。分享短片、改裝廠預覽、頭像仍用軟體渲染
 - 畫面是 sprite-stack 軟體渲染：物件是一疊水平切片，每層往上 1 像素，可任意旋轉；先畫進 480×270 的像素緩衝區，再整數倍、硬邊放大（`imageSmoothingEnabled = false`）。
 - 模型用程式內資料定義（體素 + 調色盤），不依賴外部美術檔；渲染器只認 `StackModel`，外部切片圖走 `render/sheet.ts`。
 - 攝影機可旋轉、縮放；打擊要有震動、閃白、粒子。

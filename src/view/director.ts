@@ -4,7 +4,7 @@
  */
 import type { Match } from '../sim/match';
 import type { SoundPlayer } from '../audio/sound';
-import type { Renderer } from '../render/renderer';
+import type { Painter } from '../render/renderer';
 import { FLOOR_Z } from '../models/arena';
 import { ROBOT_RIG, type RobotModels } from '../models/robot';
 import type { Fx } from './fx';
@@ -18,7 +18,7 @@ export class Director {
     private fx: Fx,
     private audio: SoundPlayer,
     private hud: Hud,
-    private renderer: Renderer,
+    private renderer: Painter,
     private models: RobotModels[],
     private crowd: Crowd,
   ) {}

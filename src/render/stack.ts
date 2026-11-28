@@ -136,6 +136,9 @@ export interface StackModel {
   pivotY: number;
   /** 由下往上 */
   layers: StackLayer[];
+  /** 烘焙前的體素和調色盤（3D 渲染器拿來做網格；外部切片圖沒有） */
+  grid?: VoxelGrid;
+  palette?: readonly PaletteEntry[];
 }
 
 export function makeLayer(pixels: Uint32Array, w: number, h: number): StackLayer {
@@ -186,6 +189,8 @@ export function bake(grid: VoxelGrid, palette: readonly PaletteEntry[], opts: Ba
     pivotX: opts.pivotX ?? grid.w / 2,
     pivotY: opts.pivotY ?? grid.h / 2,
     layers,
+    grid,
+    palette,
   };
 }
 

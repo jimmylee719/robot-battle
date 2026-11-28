@@ -15,7 +15,7 @@ import { createMatch, stepMatch, TICK_HZ, type Match, type RobotSetup } from '..
 import { ACTION_TEXT, type ActionKind } from '../sim/rules';
 import type { MisfireEvent, MisfireKind } from '../sim/types';
 import type { SoundPlayer } from '../audio/sound';
-import type { Renderer } from '../render/renderer';
+import type { Painter } from '../render/renderer';
 import type { Commentator } from './commentary';
 import type { Fx } from './fx';
 import { ShowRng } from './showRng';
@@ -304,7 +304,7 @@ export class MisfireShow {
     private fx: Fx,
     private audio: SoundPlayer,
     private commentator: Commentator,
-    private renderer: Renderer,
+    private renderer: Painter,
     private canvas: HTMLCanvasElement,
     /** 開場字樣（FIGHT! / ROUND N）還在畫面上 */
     private blocked: () => boolean = () => false,

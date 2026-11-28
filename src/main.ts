@@ -1,4 +1,5 @@
-import { Renderer } from './render/renderer';
+import { Renderer, type Painter } from './render/renderer';
+import { GLPainter, webgl2Supported } from './render/gl';
 import { createMatch, stepMatch, TICK_HZ, type Match, type RobotSetup } from './sim/match';
 import { LADDER, type Opponent } from './sim/roster';
 import { grantForWin } from './sim/album';
@@ -57,7 +58,27 @@ const RES = 480 / 320;
 let FIT = 1;
 
 const canvas = document.getElementById('screen') as HTMLCanvasElement;
-const ctx = canvas.getContext('2d', { alpha: false })!;
+/**
+ * 3D 畫面（P23 原型）：網址加 ?gl=1 打開（會記住），?gl=0 關掉。瀏覽器不支援 WebGL2 就照舊用軟體渲染。
+ * 同一個 canvas 不能同時拿 2D 和 WebGL，所以開場就要決定。
+ */
+const USE_GL = ((): boolean => {
+  const q = new URLSearchParams(location.search).get('gl');
+  try {
+    if (q === '1') localStorage.setItem('pc.gl', '1');
+    if (q === '0') localStorage.removeItem('pc.gl');
+  } catch {
+    /* 私密模式 */
+  }
+  let on = q === '1';
+  try {
+    on ||= q !== '0' && localStorage.getItem('pc.gl') === '1';
+  } catch {
+    /* 私密模式 */
+  }
+  return on && webgl2Supported();
+})();
+const ctx = USE_GL ? null : canvas.getContext('2d', { alpha: false })!;
 const buffer = document.createElement('canvas');
 buffer.width = BUF_W;
 buffer.height = BUF_H;
@@ -84,15 +105,23 @@ function resize(): void {
   buffer.height = BUF_H;
   renderer.resize(BUF_W, BUF_H);
   const scale = fixed || Math.max(1, Math.floor(Math.min((innerWidth * dpr) / BUF_W, (innerHeight * dpr) / BUF_H)));
+  if (!ctx) {
+    // 3D 不用整數倍放大：照比例鋪滿視窗，實際像素數由 gl3.ts 決定（有上限）
+    const k = Math.min(innerWidth / BUF_W, innerHeight / BUF_H);
+    canvas.style.width = `${BUF_W * k}px`;
+    canvas.style.height = `${BUF_H * k}px`;
+    return;
+  }
+  canvas.style.width = `${(BUF_W * scale) / dpr}px`;
+  canvas.style.height = `${(BUF_H * scale) / dpr}px`;
   canvas.width = BUF_W * scale;
   canvas.height = BUF_H * scale;
-  canvas.style.width = `${canvas.width / dpr}px`;
-  canvas.style.height = `${canvas.height / dpr}px`;
   ctx.imageSmoothingEnabled = false;
 }
 window.addEventListener('resize', resize);
 
-const renderer = new Renderer(BUF_W, BUF_H);
+const renderer: Painter = USE_GL ? new GLPainter(canvas, BUF_W, BUF_H) : new Renderer(BUF_W, BUF_H);
+document.body.classList.toggle('gl', USE_GL);
 resize();
 renderer.cam.angle = 0.35;
 renderer.cam.zoom = 1.4 * RES;
@@ -1146,9 +1175,12 @@ function frame(now: number): void {
   const t0 = performance.now();
   setSubTick(running && cornerLeft <= 0 && fx.hitStop <= 0 ? acc / TICK : 0);
   drawScene(renderer, replayMatch ?? match, models, fx, crowd, time, dt * Math.min(1, speed) * fx.timeScale);
+  renderer.end();
   renderMs += performance.now() - t0;
-  bufferCtx.putImageData(renderer.image, 0, 0);
-  ctx.drawImage(buffer, 0, 0, canvas.width, canvas.height);
+  if (ctx && renderer instanceof Renderer) {
+    bufferCtx.putImageData(renderer.image, 0, 0);
+    ctx.drawImage(buffer, 0, 0, canvas.width, canvas.height);
+  }
 
   frames++;
   statTimer += dt;
@@ -1165,6 +1197,8 @@ function loop(now: number): void {
 }
 requestAnimationFrame(loop);
 // 開發用：不等瀏覽器，直接連跑 n 幀（預覽視窗在背景時畫面更新很慢，測試用這個）
+if (import.meta.env.DEV && renderer instanceof GLPainter)
+  (window as unknown as { __gl: () => Record<string, number> }).__gl = () => renderer.info();
 if (import.meta.env.DEV)
   (window as unknown as { __frames: (n: number) => void }).__frames = (n) => {
     for (let i = 0; i < n; i++) frame(last + 1000 / 60);

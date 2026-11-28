@@ -25,9 +25,32 @@ export interface Camera {
   shakeY: number;
 }
 
+/**
+ * 場景（scene.ts、fx.ts…）畫東西用的介面。軟體渲染器（Renderer）和 3D 渲染器（render/gl.ts）都實作它，
+ * 所以骨架、招式、倒地、裁判、觀眾的程式碼兩邊共用，只換「怎麼畫」。
+ */
+export interface Painter {
+  readonly cam: Camera;
+  /** 邏輯畫面大小（緩衝區像素）：鏡頭縮放、對話框位置都用這個 */
+  w: number;
+  h: number;
+  tag: number;
+  resize(w: number, h: number): void;
+  begin(): void;
+  /** 一幀畫完：3D 渲染器在這裡真的送出去畫；軟體渲染器什麼都不做 */
+  end(): void;
+  project(x: number, y: number, z: number): [number, number];
+  viewY(x: number, y: number): number;
+  drawStack(m: StackModel, x: number, y: number, z: number, angle: number, shx?: number, shy?: number): void;
+  drawPoint(x: number, y: number, z: number, col: number, size: number): void;
+  shadow(x: number, y: number, z: number, radius: number): void;
+  outline(col: number): void;
+  flash(amount: number): void;
+}
+
 const BAYER4 = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
 
-export class Renderer {
+export class Renderer implements Painter {
   image: ImageData;
   color: Uint32Array;
   depth: Float32Array;
@@ -100,6 +123,8 @@ export class Renderer {
     this.ox = Math.round(this.w / 2 + c.shakeX);
     this.oy = Math.round(this.h * 0.53 + c.z * c.zoom + c.shakeY);
   }
+
+  end(): void {}
 
   /** 世界座標 → 緩衝區上的像素位置（畫對話框這類 DOM 疊加層用；用上一次 begin() 的攝影機） */
   project(x: number, y: number, z: number): [number, number] {
