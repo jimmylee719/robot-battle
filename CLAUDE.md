@@ -13,7 +13,7 @@
 - 畫面是 sprite-stack 軟體渲染：物件是一疊水平切片，每層往上 1 像素，可任意旋轉；先畫進 480×270 的像素緩衝區，再整數倍、硬邊放大（`imageSmoothingEnabled = false`）。
 - 模型用程式內資料定義（體素 + 調色盤），不依賴外部美術檔；渲染器只認 `StackModel`，外部切片圖走 `render/sheet.ts`。
 - 攝影機可旋轉、縮放；打擊要有震動、閃白、粒子。
-- 音效用 Web Audio API 即時合成，介面要能之後換成音檔。
+- 音效用 Web Audio API 即時合成，介面要能之後換成音檔。P26 起打擊、格擋、揮空、倒地、K.O.、撞網、鐘聲、觀眾（歡呼、噓、笑、喔～）改用音檔：`src/sfx/<音效 id>_<編號>.mp3`（本機 MOSS-SoundEffect v2.0 生成，Apache-2.0；生成工作檔和切割腳本在 `~/ai-studio/projects/prompt-cage/sfx/`，原檔在桌面 `AI素材/sfx/prompt-cage/`），`audio/synth.ts` 第一次點擊後才下載，有音檔就隨機挑一個版本、音高 ±7% 播，沒有（或還沒載完、載失敗）就用合成的。觀眾歡呼是 12 秒的一段，每次隨機播其中 2.6 秒。混音音量在 `GAIN`。音檔不內嵌進 JS（`vite.config.ts` 的 `assetsInlineLimit`），31 個共約 370 KB。倒數、衝刺、扭蛋的聲音還是合成的
 - 輸入：鍵盤滑鼠、觸控、搖桿（Gamepad API）。
 - 目標平台 CrazyGames / Poki：載入快、檔案小、手機瀏覽器能玩。之後可能移植 Godot。
 - **邏輯和畫面分開**：`src/sim/`、`src/core/` 不可以 import DOM、Canvas、音效或 `render/`、`view/`、`input/` 的東西。

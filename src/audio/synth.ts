@@ -1,5 +1,33 @@
-/** 用 Web Audio API 即時合成所有音效，不需要任何音檔。 */
+/**
+ * 音效播放：有錄好的音檔（src/sfx/*.mp3，本機 AI 生成後切好、壓小）就播音檔，
+ * 沒有的（或還沒載完）就用 Web Audio API 即時合成。音檔在第一次點擊（unlock）之後才下載，不拖慢開場。
+ *
+ * 檔名規則：<音效 id>_<編號>.mp3，同一個 id 有好幾個版本，每次隨機挑一個、音高稍微變一點，聽起來不會重複。
+ */
 import type { SoundId, SoundOptions, SoundPlayer } from './sound';
+
+const FILES = import.meta.glob('../sfx/*.mp3', { query: '?url', import: 'default', eager: true }) as Record<string, string>;
+
+/** 各音效的音量（音檔都正規化到差不多大聲，這裡調混音） */
+const GAIN: Partial<Record<SoundId, number>> = {
+  jab: 0.55,
+  heavy: 0.9,
+  block: 0.5,
+  whiff: 0.35,
+  down: 0.8,
+  ko: 1,
+  cage: 0.45,
+  bell: 0.6,
+  end: 0.6,
+  crowd: 0.5,
+  boo: 0.55,
+  laugh: 0.55,
+  ooh: 0.6,
+};
+/** 長的環境音（觀眾）：每次只播其中隨機一段，頭尾淡入淡出 */
+const WINDOW: Partial<Record<SoundId, number>> = { crowd: 2.6 };
+/** 不要隨機變音高的（鐘聲變了音很怪） */
+const NO_PITCH = new Set<SoundId>(['bell', 'end']);
 
 type Wave = OscillatorType;
 
@@ -8,7 +36,60 @@ export class SynthPlayer implements SoundPlayer {
   private master: GainNode | null = null;
   private noiseBuf: AudioBuffer | null = null;
   private out: AudioNode | null = null;
+  private samples = new Map<SoundId, AudioBuffer[]>();
+  private loading = false;
   muted = false;
+
+  /** 下載、解碼所有音檔（失敗的就跳過，那個音效繼續用合成的） */
+  private loadSamples(ctx: AudioContext): void {
+    if (this.loading) return;
+    this.loading = true;
+    for (const [path, url] of Object.entries(FILES)) {
+      const m = /\/([a-z]+)_\d+\.mp3$/.exec(path);
+      if (!m) continue;
+      const id = m[1] as SoundId;
+      fetch(url)
+        .then((r) => r.arrayBuffer())
+        .then((b) => ctx.decodeAudioData(b))
+        .then((buf) => {
+          const list = this.samples.get(id) ?? [];
+          list.push(buf);
+          this.samples.set(id, list);
+        })
+        .catch(() => {
+          /* 這個音效就用合成的 */
+        });
+    }
+  }
+
+  /** 播一個音檔版本；沒有音檔就回傳 false */
+  private sample(id: SoundId, bus: AudioNode): boolean {
+    const list = this.samples.get(id);
+    if (!list?.length) return false;
+    const ctx = this.ctx!;
+    const buf = list[(Math.random() * list.length) | 0];
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    if (!NO_PITCH.has(id)) src.playbackRate.value = 0.93 + Math.random() * 0.14;
+    const g = ctx.createGain();
+    const vol = GAIN[id] ?? 0.7;
+    const t = ctx.currentTime;
+    const win = WINDOW[id];
+    if (win && buf.duration > win + 0.5) {
+      const off = Math.random() * (buf.duration - win);
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(vol, t + 0.2);
+      g.gain.setValueAtTime(vol, t + win - 0.8);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + win);
+      src.connect(g).connect(bus);
+      src.start(t, off, win);
+    } else {
+      g.gain.value = vol;
+      src.connect(g).connect(bus);
+      src.start(t);
+    }
+    return true;
+  }
 
   unlock(): void {
     if (!this.ctx) {
@@ -27,6 +108,7 @@ export class SynthPlayer implements SoundPlayer {
       this.ctx = ctx;
       this.master = master;
       this.noiseBuf = buf;
+      this.loadSamples(ctx);
     }
     if (this.ctx.state === 'suspended') void this.ctx.resume();
   }
@@ -95,6 +177,10 @@ export class SynthPlayer implements SoundPlayer {
       bus.connect(this.master);
     }
     this.out = bus;
+    if (this.sample(id, bus)) {
+      this.out = null;
+      return;
+    }
 
     switch (id) {
       case 'jab':
