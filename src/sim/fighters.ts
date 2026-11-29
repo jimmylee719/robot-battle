@@ -214,10 +214,6 @@ export function charSetup(f: Fighter): RobotSetup {
   return { name: f.name, gear: { ...gear }, brain, deck: [...deck], temper: { ...f.temper }, plan: [...f.plan], look: { ...f.look } };
 }
 
-export function fighterById(id: string): Fighter | undefined {
-  return FIGHTERS.find((f) => f.id === id);
-}
-
 /** 這個角色的設定合不合法（沒超過額度、卡槽放得下）：測試和平衡腳本用 */
 export function fighterLegal(f: Fighter): boolean {
   const s = charSetup(f);

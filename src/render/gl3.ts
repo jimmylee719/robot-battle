@@ -19,6 +19,7 @@ import {
   BufferGeometry,
   Color,
   DirectionalLight,
+  SpotLight,
   Fog,
   Group,
   HemisphereLight,
@@ -42,6 +43,8 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import type { Painter } from './renderer';
+import { ARENA_RADIUS } from '../sim/arena';
+import { FLOOR_Z } from '../models/arena';
 import type { StackModel } from './stack';
 import { meshModel } from './mesh';
 
@@ -58,14 +61,14 @@ interface Entry {
 }
 
 /**
- * 畫質等級：0 最好。開打後量實際的幀時間，平均慢於約 47fps 就自動降一級（只降不升）。
+ * 畫質等級：0 最好（但刻意不高：網頁遊戲，中低階手機也要順）。開打後量實際的幀時間，平均慢於約 47fps 就自動降一級（只降不升）。
  * 網址 ?q=0～3 可以固定某一級（不自動調）。
  */
 const TIERS = [
-  { bloom: true, px: 1_050_000, shadow: 2048 },
-  { bloom: false, px: 1_050_000, shadow: 2048 },
+  { bloom: true, px: 800_000, shadow: 1024 },
   { bloom: false, px: 650_000, shadow: 1024 },
-  { bloom: false, px: 400_000, shadow: 1024 },
+  { bloom: false, px: 450_000, shadow: 1024 },
+  { bloom: false, px: 300_000, shadow: 512 },
 ];
 /** 描邊多粗（體素） */
 const OUTLINE_T = 0.45;
@@ -100,7 +103,11 @@ export class GL3 {
   private entries = new Map<StackModel, Entry>();
   private lit = new MeshLambertMaterial({ vertexColors: true });
   private glow = new MeshBasicMaterial({ vertexColors: true });
-  private mats: Material[] = [this.lit, this.glow];
+  /** 整個模型都是自發光的（被打中時的閃白）：不加亮，否則發光後製會把整台暈成一團白光 */
+  private flat = new MeshBasicMaterial({ vertexColors: true });
+  /** 火花、煙、灰塵：開發光時調亮一點，只有白、黃的火花會超過門檻暈開 */
+  private pointMat = new MeshBasicMaterial();
+  private mats: Material[] = [this.lit, this.glow, this.flat];
   private points: InstancedMesh;
   private pointCap = 1024;
   private pointN = 0;
@@ -118,7 +125,9 @@ export class GL3 {
   private quat = new Quaternion();
   private euler = new Euler();
   private scl = new Vector3();
-  private key!: DirectionalLight;
+  private key!: SpotLight;
+  /** 頂上燈架的燈板（開發光時調亮） */
+  private panelMat = new MeshBasicMaterial({ color: '#fff6e6' });
   private tier: number;
   private fixedTier: boolean;
   private composer: EffectComposer | null = null;
@@ -138,7 +147,7 @@ export class GL3 {
     const mobile = matchMedia('(pointer: coarse)').matches;
     const q = new URLSearchParams(location.search).get('q');
     this.fixedTier = q !== null && /^[0-3]$/.test(q);
-    this.tier = this.fixedTier ? Number(q) : mobile ? 2 : 0;
+    this.tier = this.fixedTier ? Number(q) : mobile ? 1 : 0;
     this.gl = new WebGLRenderer({ canvas, antialias: !mobile, powerPreference: 'high-performance' });
     this.gl.setPixelRatio(1);
     this.gl.outputColorSpace = SRGBColorSpace;
@@ -152,30 +161,27 @@ export class GL3 {
     this.scene.add(this.root);
     this.camera.up.set(0, 0, 1);
 
-    // 燈：天光（上藍下暗）當底，一盞從上方斜照的主燈打影子，背後一盞青色的輪廓光（霓虹感）
-    this.scene.add(new HemisphereLight('#a9b8ff', '#2a2236', 1.6));
-    const key = new DirectionalLight('#fff1dc', 2.4);
-    key.position.set(-40, 60, 160);
-    key.target.position.set(0, 0, 0);
+    // 燈：UFC 場館的感覺。籠子正上方一組大燈打下來（聚光，打影子），八角籠很亮、觀眾席暗下去；
+    // 天光壓低當底，背後一盞青色輪廓光（霓虹感）
+    this.scene.add(new HemisphereLight('#8f9fe8', '#1c1726', 0.9));
+    const key = new SpotLight('#fff3e2', 2.5, 0, Math.atan((ARENA_RADIUS + 22) / 190), 0.45, 0);
+    key.position.set(0, 0, FLOOR_Z + 190);
+    key.target.position.set(0, 0, FLOOR_Z);
     key.castShadow = true;
     key.shadow.mapSize.setScalar(TIERS[this.tier].shadow);
-    const sc = key.shadow.camera;
-    sc.left = -95;
-    sc.right = 95;
-    sc.top = 95;
-    sc.bottom = -95;
-    sc.near = 20;
-    sc.far = 400;
-    key.shadow.bias = -0.0006;
-    key.shadow.normalBias = 0.6;
+    key.shadow.camera.near = 60;
+    key.shadow.camera.far = 260;
+    key.shadow.bias = -0.0008;
+    key.shadow.normalBias = 0.5;
     this.key = key;
     this.root.add(key, key.target);
-    const rim = new DirectionalLight('#5ee8ff', 0.9);
+    const rim = new DirectionalLight('#5ee8ff', 0.8);
     rim.position.set(60, -120, 50);
     this.root.add(rim);
+    this.root.add(this.buildRig());
 
     const box = new BoxGeometry(1, 1, 1);
-    this.points = new InstancedMesh(box, new MeshBasicMaterial(), this.pointCap);
+    this.points = new InstancedMesh(box, this.pointMat, this.pointCap);
     this.points.frustumCulled = false;
     this.points.count = 0;
     this.root.add(this.points);
@@ -190,6 +196,39 @@ export class GL3 {
     this.overlay.add(new Mesh(new PlaneGeometry(2, 2), this.overlayMat));
   }
 
+  /** 籠子正上方的方形燈架：黑色桁架 + 朝下的燈板（遠景、選單時看得到） */
+  private buildRig(): Group {
+    const g = new Group();
+    const z = FLOOR_Z + 150;
+    const half = ARENA_RADIUS * 0.82;
+    const truss = new MeshLambertMaterial({ color: '#1a1d26' });
+    const beam = new BoxGeometry(half * 2 + 6, 3, 3);
+    const panel = new BoxGeometry(9, 4, 0.6);
+    for (let k = 0; k < 4; k++) {
+      const a = (k * Math.PI) / 2;
+      const side = new Group();
+      side.rotation.z = a;
+      const b = new Mesh(beam, truss);
+      b.position.set(0, half, z);
+      side.add(b);
+      for (let i = -2; i <= 2; i++) {
+        const p = new Mesh(panel, this.panelMat);
+        p.position.set(i * half * 0.38, half, z - 1.9);
+        side.add(p);
+      }
+      g.add(side);
+    }
+    // 四條吊索往上拉進黑暗裡
+    const cable = new BoxGeometry(0.6, 0.6, 80);
+    for (let k = 0; k < 4; k++) {
+      const c = new Mesh(cable, truss);
+      const a = Math.PI / 4 + (k * Math.PI) / 2;
+      c.position.set(Math.cos(a) * half * 1.41, Math.sin(a) * half * 1.41, z + 40);
+      g.add(c);
+    }
+    return g;
+  }
+
   info(): Record<string, number> {
     return { models: this.entries.size, ...this.stats, w: this.canvas.width, h: this.canvas.height, tier: this.tier };
   }
@@ -199,6 +238,8 @@ export class GL3 {
     const t = TIERS[this.tier];
     // 開發光時自發光的顏色調得比 1 亮，後製只把這些亮的地方暈開
     this.glow.color.setScalar(t.bloom ? 2.4 : 1);
+    this.panelMat.color.set('#fff6e6').multiplyScalar(t.bloom ? 3 : 1);
+    this.pointMat.color.setScalar(t.bloom ? 1.7 : 1);
     if (this.key.shadow.mapSize.x !== t.shadow) {
       this.key.shadow.mapSize.setScalar(t.shadow);
       this.key.shadow.map?.dispose();
@@ -214,7 +255,7 @@ export class GL3 {
   private makeComposer(pw: number, ph: number): void {
     const composer = new EffectComposer(this.gl);
     composer.addPass(new RenderPass(this.scene, this.camera));
-    this.bloom = new UnrealBloomPass(new Vector2(pw / 2, ph / 2), 0.85, 0.35, 0.95);
+    this.bloom = new UnrealBloomPass(new Vector2(pw / 2, ph / 2), 0.8, 0.35, 1.3);
     composer.addPass(this.bloom);
     composer.addPass(new OutputPass());
     composer.setPixelRatio(1);
@@ -257,8 +298,8 @@ export class GL3 {
     geo.setAttribute('normal', new BufferAttribute(d.normals, 3));
     geo.setAttribute('color', new BufferAttribute(d.colors, 3));
     geo.setIndex(new BufferAttribute(d.index, 1));
-    geo.addGroup(0, d.litCount, 0);
-    if (d.glowCount) geo.addGroup(d.litCount, d.glowCount, 1);
+    if (d.litCount) geo.addGroup(0, d.litCount, 0);
+    if (d.glowCount) geo.addGroup(d.litCount, d.glowCount, d.litCount ? 1 : 2);
     e = { geo, mesh: this.makeMesh(geo, 4), cap: 4, n: 0, idle: 0 };
     this.entries.set(m, e);
     return e;

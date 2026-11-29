@@ -14,7 +14,7 @@ import type { Robot } from '../sim/types';
 import { CARDS } from '../sim/cards';
 import { REF_MASS, weightInfo } from '../sim/gear';
 import { ARENA_RADIUS, insideArena } from '../sim/arena';
-import { APRON, FENCE_COUNT, FLOOR_Z, POST_COUNT, POST_RADIUS, STAND_COUNT, STAND_DEPTH, STAND_LENGTH, type ArenaModels } from '../models/arena';
+import { APRON, FENCE_COUNT, FENCE_HEIGHT, FLOOR_Z, POST_COUNT, POST_RADIUS, STAND_COUNT, STAND_DEPTH, STAND_LENGTH, type ArenaModels } from '../models/arena';
 import type { Crowd } from './crowd';
 import { PITCH_COUNT, PITCH_STEP, ROBOT_RIG as RIG, type PitchedPart, type RobotModels, type RobotParts } from '../models/robot';
 import type { Fx } from './fx';
@@ -2390,6 +2390,54 @@ function drawReferee(r: Painter, match: Match, views: [Robot, Robot], m: RobotMo
 const FLASH = 0xffffffff;
 const OUTLINE = hexToAbgr('#07080d');
 
+/**
+ * 圍網的晃動（純畫面）：每一片網的頂端往外鼓多少。機器人撞到網（被打退、被推、衝過去）就給附近幾片一個衝量，
+ * 彈簧拉回來、同時拉動左右兩片，所以會像波浪一樣傳開再慢慢停下來。
+ */
+interface Fence {
+  disp: Float64Array;
+  vel: Float64Array;
+  last: [number, number][];
+}
+const fences = new WeakMap<Match, Fence>();
+
+function stepFence(match: Match, views: [Robot, Robot], dt: number): Fence {
+  let f = fences.get(match);
+  if (!f) {
+    f = { disp: new Float64Array(FENCE_COUNT), vel: new Float64Array(FENCE_COUNT), last: [] };
+    fences.set(match, f);
+  }
+  if (dt <= 0) return f;
+  views.forEach((s, i) => {
+    const last = f.last[i];
+    f.last[i] = [s.x, s.y];
+    if (!last) return;
+    const d = Math.hypot(s.x, s.y) || 1;
+    const nx = s.x / d;
+    const ny = s.y / d;
+    // 身體外緣離網多近；往外的速度
+    const gap = ARENA_RADIUS - (d + s.spec.radius);
+    const out = ((s.x - last[0]) * nx + (s.y - last[1]) * ny) / dt;
+    if (gap > 2.5 || out <= 2) return;
+    const a = Math.atan2(s.y, s.x);
+    const k0 = (a / (2 * Math.PI)) * FENCE_COUNT;
+    for (let k = Math.floor(k0); k <= Math.ceil(k0); k++) {
+      const j = ((k % FENCE_COUNT) + FENCE_COUNT) % FENCE_COUNT;
+      const w = Math.max(0, 1 - Math.abs(k - k0));
+      f.vel[j] += Math.min(out, 120) * 0.35 * w;
+    }
+  });
+  const { disp, vel } = f;
+  const n = FENCE_COUNT;
+  const step = Math.min(dt, 1 / 30);
+  for (let k = 0; k < n; k++) {
+    const nb = disp[(k + n - 1) % n] + disp[(k + 1) % n] - 2 * disp[k];
+    vel[k] += (-220 * disp[k] + 90 * nb - 7 * vel[k]) * step;
+  }
+  for (let k = 0; k < n; k++) disp[k] = Math.max(-1.5, Math.min(5, disp[k] + vel[k] * step));
+  return f;
+}
+
 export function drawScene(r: Painter, match: Match, models: SceneModels, fx: Fx, crowd: Crowd, time: number, dt: number): void {
   r.begin();
   const A = models.arena;
@@ -2411,17 +2459,25 @@ export function drawScene(r: Painter, match: Match, models: SceneModels, fx: Fx,
   const ref = referees.get(match);
   if (ref) r.shadow(ref.x, ref.y, FLOOR_Z, RIG.shadowRadius * 0.9);
 
-  // 圍網：一圈直的網片
+  // 圍網：一圈直的網片，被撞到的往外鼓（每往上一層往外偏一點）
+  const fence = stepFence(match, views, dt);
+  // 直拿的手機畫面又窄又高，斜前方的網也會擋到下半部，所以多省一點
+  const skip = r.h > r.w ? 0.6 : 0.85;
   for (let k = 0; k < FENCE_COUNT; k++) {
     const a = (k * 2 * Math.PI) / FENCE_COUNT;
     const x = Math.cos(a) * ARENA_RADIUS;
     const y = Math.sin(a) * ARENA_RADIUS;
-    // 面向鏡頭的那幾片換成稀疏網，避免擋住擂台
-    r.drawStack(r.viewY(x, y) > 8 ? A.fenceNear : A.fenceFar, x, y, FLOOR_Z, a);
+    const lean = fence.disp[k] / FENCE_HEIGHT;
+    // 正對鏡頭的那一片不畫（轉播鏡頭本來就在網外，畫了會擋住半個擂台）；其他面向鏡頭的換成稀疏網
+    const vy = r.viewY(x, y);
+    if (vy > ARENA_RADIUS * skip) continue;
+    r.drawStack(vy > 8 ? A.fenceNear : A.fenceFar, x, y, FLOOR_Z, a, Math.cos(a) * lean, Math.sin(a) * lean);
   }
   // 柱子：紅方那一側兩根紅的，藍方那一側兩根藍的
   for (let k = 0; k < POST_COUNT; k++) {
     const pa = ((k + 0.5) * 2 * Math.PI) / POST_COUNT;
+    // 沒畫的那片網兩端的柱子也不畫
+    if (r.viewY(Math.cos(pa) * POST_RADIUS, Math.sin(pa) * POST_RADIUS) > POST_RADIUS * skip) continue;
     const post = k === 3 || k === 4 ? A.postRed : k === 0 || k === POST_COUNT - 1 ? A.postBlue : A.post;
     r.drawStack(post, Math.cos(pa) * POST_RADIUS, Math.sin(pa) * POST_RADIUS, FLOOR_Z, 0);
   }

@@ -59,24 +59,20 @@ let FIT = 1;
 
 const canvas = document.getElementById('screen') as HTMLCanvasElement;
 /**
- * 3D 畫面（P23 原型）：網址加 ?gl=1 打開（會記住），?gl=0 關掉。瀏覽器不支援 WebGL2 就照舊用軟體渲染。
+ * 3D 畫面（P25 起是預設）：網址加 ?gl=0 改回像素版（會記住），?gl=1 改回 3D。瀏覽器不支援 WebGL2 就自動用像素版。
  * 同一個 canvas 不能同時拿 2D 和 WebGL，所以開場就要決定。
  */
 const USE_GL = ((): boolean => {
   const q = new URLSearchParams(location.search).get('gl');
+  let off = q === '0';
   try {
-    if (q === '1') localStorage.setItem('pc.gl', '1');
-    if (q === '0') localStorage.removeItem('pc.gl');
+    if (q === '0') localStorage.setItem('pc.gl', '0');
+    if (q === '1') localStorage.removeItem('pc.gl');
+    off ||= q !== '1' && localStorage.getItem('pc.gl') === '0';
   } catch {
     /* 私密模式 */
   }
-  let on = q === '1';
-  try {
-    on ||= q !== '0' && localStorage.getItem('pc.gl') === '1';
-  } catch {
-    /* 私密模式 */
-  }
-  return on && webgl2Supported();
+  return !off && webgl2Supported();
 })();
 const ctx = USE_GL ? null : canvas.getContext('2d', { alpha: false })!;
 const buffer = document.createElement('canvas');
@@ -121,7 +117,6 @@ function resize(): void {
 window.addEventListener('resize', resize);
 
 const renderer: Painter = USE_GL ? new GLPainter(canvas, BUF_W, BUF_H) : new Renderer(BUF_W, BUF_H);
-document.body.classList.toggle('gl', USE_GL);
 resize();
 renderer.cam.angle = 0.35;
 renderer.cam.zoom = 1.4 * RES;

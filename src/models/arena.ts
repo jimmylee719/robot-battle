@@ -13,12 +13,12 @@ export const STAND_DEPTH = STAND_ROWS * 5 + 2;
 export const STAND_COUNT = 12;
 export const STAND_LENGTH = Math.round(2 * (APRON + 10) * Math.tan(Math.PI / STAND_COUNT)) - 6;
 export const FENCE_HEIGHT = 24;
-/** 圍網用幾片直的拼成一圈（片數夠多，看起來就是圓的） */
-export const FENCE_COUNT = 24;
+/** 圍網：八片拼成八角籠（UFC 的 Octagon）。戰鬥邏輯的邊界仍是半徑 ARENA_RADIUS 的圓，剛好碰到每片網的中間 */
+export const FENCE_COUNT = 8;
 export const FENCE_LENGTH = Math.ceil(2 * ARENA_RADIUS * Math.tan(Math.PI / FENCE_COUNT)) + 1;
-/** 圍網外的柱子：幾根、離中心多遠 */
+/** 柱子在八角形的八個角上 */
 export const POST_COUNT = 8;
-export const POST_RADIUS = ARENA_RADIUS + 2;
+export const POST_RADIUS = Math.round(ARENA_RADIUS / Math.cos(Math.PI / FENCE_COUNT));
 
 const pal = makePalette({
   skirt: '#141821',

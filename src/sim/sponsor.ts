@@ -252,22 +252,6 @@ export function demandMet(d: Demand, s: FightStats): boolean {
   }
 }
 
-/** 這場打到一半，條件現在看起來怎樣（給比賽中的提示用）：true 已經做到、false 已經沒機會、null 還不知道 */
-export function demandSoFar(d: Demand, s: FightStats, over: boolean): boolean | null {
-  if (over) return demandMet(d, s);
-  const n = d.n ?? 0;
-  switch (d.kind) {
-    case 'hits': return s.landed >= n ? true : null;
-    case 'heavies': return s.heavyLanded >= n ? true : null;
-    case 'counters': return s.counters >= n ? true : null;
-    case 'dmg': return s.dealt >= n ? true : null;
-    case 'no_down': return s.downs > 0 ? false : null;
-    case 'no_gas': return s.gassed > 0 ? false : null;
-    case 'early': return s.round > 2 ? false : null;
-    default: return null;
-  }
-}
-
 function noticed(w: Notice, f: CareerFacts): boolean {
   const fights = f.w + f.l;
   if (w.wins !== undefined && f.w < w.wins) return false;
